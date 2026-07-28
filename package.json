@@ -1,0 +1,27 @@
+{
+  "name": "agent-cnc-harness",
+  "version": "0.1.0",
+  "description": "Agent CNC Harness — 离线确定性工程风险控制系统",
+  "type": "module",
+  "scripts": {
+    "agent-cnc": "tsx src/agent-cnc/cli.ts",
+    "doctor": "tsx src/agent-cnc/cli.ts doctor",
+    "scan": "tsx src/agent-cnc/cli.ts scan",
+    "validate": "tsx src/agent-cnc/cli.ts validate",
+    "guard": "tsx src/agent-cnc/cli.ts guard",
+    "report": "tsx src/agent-cnc/cli.ts report",
+    "test": "vitest run src/agent-cnc/__tests__/",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.22.4",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0",
+    "yaml": "^2.9.0"
+  },
+  "optionalDependencies": {
+    "better-sqlite3": "^12.11.1"
+  }
+}
