@@ -31,6 +31,9 @@ import {
 } from './report.js';
 import { runMeters, getRegisteredMeterIds } from './meters/index.js';
 import { fileExists, readTextFile, getNodeVersion, normalizePath } from './utils.js';
+import { buildGuardEvent, writeGuardEvent } from './guard-event.js';
+import { auditGuardHistory } from './audit.js';
+import { readGuardHistory, summarizeGuardHistory } from './guard-history.js';
 import type {
   ScanResult,
   CommandResult,
@@ -48,6 +51,7 @@ interface CliArgs {
   test: boolean;
   strict: boolean;
   offline: boolean;
+  json: boolean;
   planPath: string | null;
   baseRef: string | null;
   files: string[] | null;
@@ -60,6 +64,7 @@ export function parseArgs(raw: string[]): CliArgs {
     test: false,
     strict: false,
     offline: false,
+    json: false,
     planPath: null,
     baseRef: null,
     files: null,
@@ -80,6 +85,9 @@ export function parseArgs(raw: string[]): CliArgs {
         break;
       case '--offline':
         args.offline = true;
+        break;
+      case '--json':
+        args.json = true;
         break;
       case '--plan':
         if (i + 1 < raw.length) {
@@ -371,6 +379,7 @@ export async function cmdGuard(
   const gateFailReasons: string[] = [];
   const gateWarnings: string[] = [];
   let scanResult: ScanResult | null = null;
+  let planExists = false;
 
   // 1. 执行 scan
   let changedFiles: string[];
@@ -436,7 +445,7 @@ export async function cmdGuard(
         'current-plan.md',
       );
       const planPath = args.planPath || defaultPlanPath;
-      const planExists = fileExists(planPath);
+      planExists = fileExists(planPath);
 
       if (!planExists) {
         gateFailReasons.push('high_risk_without_plan');
@@ -589,6 +598,24 @@ export async function cmdGuard(
   rt.log(`  MD:  ${mdPath}`);
   rt.log(`  JSON: ${jsonPath}`);
 
+  // 10. 写入 Guard History Event（R22-A）
+  try {
+    const guardEvent = buildGuardEvent({
+      rootDir,
+      targetFiles: changedFiles,
+      scanResult,
+      planFound: planExists,
+      planPath: args.planPath || null,
+      gatePassed,
+      gateFailReasons,
+      meterResults,
+      cliArgs: process.argv.slice(2),
+    });
+    writeGuardEvent(rootDir, guardEvent);
+  } catch (e: unknown) {
+    rt.log(`⚠️ WARN: Failed to write guard history event: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
   if (!gatePassed) {
     rt.exit(1);
   }
@@ -596,10 +623,10 @@ export async function cmdGuard(
 
 // ---- report ----
 
-export function cmdReport(
+export async function cmdReport(
   args: CliArgs,
   rt: CliRuntime = defaultRuntime,
-): void {
+): Promise<void> {
   const rootDir = rt.cwd();
   rt.log('[Agent CNC] Report');
   rt.log('');
@@ -644,10 +671,155 @@ export function cmdReport(
     nextSteps: data.nextSteps || [],
   });
 
-  const { mdPath } = saveReport(rootDir, report);
+  // R22-D: 运行实时审计 + history 摘要
+  let auditResult: Awaited<ReturnType<typeof auditGuardHistory>> | undefined;
+  let historySummary: ReturnType<typeof summarizeGuardHistory> | undefined;
+  try {
+    const changedFiles = rt.getChangedFiles(rootDir);
+    const riskMap = loadRiskMap(rootDir);
+    if (riskMap && changedFiles.length > 0) {
+      const scanResult = routeRisks(changedFiles, riskMap, {
+        agent_cnc_harness: {
+          version: '0.1', project: 'audit', commands: {} as any,
+          trigger_workflows: [], gates: { block_on: [] },
+          autonomy: { default_level: 'A2', max_level: 'A4', allow_auto_patch_for: [], require_human_approval_for: [] },
+        },
+      });
+      const highRiskFiles = scanResult.files.filter((f) => f.risk === 'high').map((f) => f.path);
+
+      let currentBranch: string | undefined;
+      try {
+        const { execSync: es } = await import('node:child_process');
+        currentBranch = es('git branch --show-current', { cwd: rootDir, stdio: 'pipe', encoding: 'utf-8' }).trim();
+      } catch { /* */ }
+
+      auditResult = auditGuardHistory({
+        changedFiles, highRiskFiles,
+        planRequired: scanResult.requirePlan,
+        currentBranch, cwd: rootDir,
+      });
+
+      const history = readGuardHistory({ cwd: rootDir, limit: 50 });
+      historySummary = summarizeGuardHistory(history.events);
+    }
+  } catch {
+    // audit 失败不影响 report 主流程
+  }
+
+  // 将 audit result 传递给 renderMarkdown (via saveReport)
+  const { mdPath } = saveReport(rootDir, report, auditResult, historySummary);
   rt.log(`Report generated:`);
   rt.log(`  ${mdPath}`);
   rt.log(`  .agent-cnc/reports/latest.md`);
+
+  if (auditResult && !auditResult.passed) {
+    rt.log('');
+    rt.log('⚠️ Audit findings detected. See report section 10 for details.');
+    rt.log('   Run `agent-cnc audit` for real-time bypass check.');
+  }
+}
+
+// ---- audit ----
+
+async function cmdAudit(
+  args: CliArgs,
+  rt: CliRuntime = defaultRuntime,
+): Promise<void> {
+  const rootDir = rt.cwd();
+  rt.log('[Agent CNC] Audit');
+  rt.log('');
+
+  // 获取变更文件
+  let changedFiles: string[];
+  if (args.files) {
+    changedFiles = args.files.map(normalizePath);
+  } else {
+    changedFiles = rt.getChangedFiles(rootDir);
+  }
+
+  if (changedFiles.length === 0) {
+    rt.log('No changed files. Nothing to audit.');
+    return;
+  }
+
+  // 加载 risk map
+  const riskMap = loadRiskMap(rootDir);
+  if (!riskMap) {
+    rt.error('ERROR: 无法加载 risk-map.yaml');
+    rt.exit(2);
+  }
+
+  // 分类文件
+  const scanResult = routeRisks(changedFiles, riskMap, {
+    agent_cnc_harness: {
+      version: '0.1', project: 'audit', commands: {} as any,
+      trigger_workflows: [], gates: { block_on: [] },
+      autonomy: { default_level: 'A2', max_level: 'A4', allow_auto_patch_for: [], require_human_approval_for: [] },
+    },
+  });
+
+  const highRiskFiles = scanResult.files
+    .filter((f) => f.risk === 'high')
+    .map((f) => f.path);
+
+  rt.log(`Changed files: ${changedFiles.length}`);
+  rt.log(`High-risk files: ${highRiskFiles.length}`);
+  if (highRiskFiles.length > 0) {
+    for (const f of scanResult.files.filter((f) => f.risk === 'high')) {
+      rt.log(`  🔴 ${f.path} — ${f.reason}`);
+    }
+  }
+  rt.log('');
+
+  // 获取当前 branch
+  let currentBranch: string | undefined;
+  try {
+    const { execSync } = await import('node:child_process');
+    currentBranch = execSync('git branch --show-current', { cwd: rootDir, stdio: 'pipe', encoding: 'utf-8' }).trim();
+  } catch { /* not a git repo */ }
+
+  // 跑审计
+  const result = auditGuardHistory({
+    changedFiles,
+    highRiskFiles,
+    planRequired: scanResult.requirePlan,
+    currentBranch,
+    cwd: rootDir,
+  });
+
+  // 输出
+  if (args.json) {
+    rt.log(JSON.stringify(result, null, 2));
+  } else {
+    rt.log('--- Audit Result ---');
+    if (result.passed) {
+      rt.log('AUDIT: PASS');
+    } else {
+      rt.log('AUDIT: FAIL');
+
+      for (const f of result.findings) {
+        const icon = f.severity === 'BLOCKER' ? '🔴' : f.severity === 'HIGH' ? '🟡' : 'ℹ️';
+        rt.log(`${icon} ${f.type} [${f.severity}]`);
+        rt.log(`   ${f.message}`);
+        if (f.files && f.files.length > 0) {
+          rt.log(`   Files: ${f.files.join(', ')}`);
+        }
+        if (f.event_id) {
+          rt.log(`   Event: ${f.event_id}`);
+        }
+      }
+    }
+    rt.log('');
+    rt.log(`High-risk files: ${result.high_risk_files.length}`);
+    rt.log(`Considered events: ${result.considered_events}`);
+    if (result.warnings.length > 0) {
+      rt.log(`History warnings: ${result.warnings.length}`);
+    }
+  }
+
+  if (!result.passed) {
+    rt.exit(1);
+  }
 }
 
 // ---- Main ----
@@ -670,11 +842,14 @@ async function main(): Promise<void> {
       await cmdGuard(args, defaultRuntime);
       break;
     case 'report':
-      cmdReport(args, defaultRuntime);
+      await cmdReport(args, defaultRuntime);
+      break;
+    case 'audit':
+      await cmdAudit(args, defaultRuntime);
       break;
     default:
       console.log(`Unknown command: ${args.command}`);
-      console.log('Available: doctor | scan | validate | guard | report');
+      console.log('Available: doctor | scan | validate | guard | report | audit');
       process.exit(1);
   }
 }
