@@ -1,4 +1,10 @@
 node_modules/
 dist/
+coverage/
+.vitest/
 *.log
 .DS_Store
+.env
+.env.*
+.agent-cnc/reports/*.md
+.agent-cnc/reports/*.json
