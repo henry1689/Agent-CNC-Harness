@@ -99,6 +99,10 @@ src/agent-cnc/           ← TypeScript 核心
 
 本仓库包含 GitHub Actions CI 工作流，在 push 和 PR 时自动运行 TypeScript 编译检查和全量测试。
 
+## 产品愿景
+
+参见 [Agent CNC Harness 产品愿景与成长档案](docs/agent-cnc/INDEX.md) — 命名来源、CNC 工程隐喻、核心理念、能力地图、行业差异化、有生命治理系统、证据驱动进化方法论、口号与路线图。
+
 ## 许可
 
 Internal — WenStarOS 项目工程风险控制工具。
