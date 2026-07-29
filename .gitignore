@@ -8,3 +8,4 @@ coverage/
 .env.*
 .agent-cnc/reports/*.md
 .agent-cnc/reports/*.json
+.agent-cnc/history/*.jsonl

@@ -31,6 +31,7 @@ import {
 } from './report.js';
 import { runMeters, getRegisteredMeterIds } from './meters/index.js';
 import { fileExists, readTextFile, getNodeVersion, normalizePath } from './utils.js';
+import { buildGuardEvent, writeGuardEvent } from './guard-event.js';
 import type {
   ScanResult,
   CommandResult,
@@ -371,6 +372,7 @@ export async function cmdGuard(
   const gateFailReasons: string[] = [];
   const gateWarnings: string[] = [];
   let scanResult: ScanResult | null = null;
+  let planExists = false;
 
   // 1. 执行 scan
   let changedFiles: string[];
@@ -436,7 +438,7 @@ export async function cmdGuard(
         'current-plan.md',
       );
       const planPath = args.planPath || defaultPlanPath;
-      const planExists = fileExists(planPath);
+      planExists = fileExists(planPath);
 
       if (!planExists) {
         gateFailReasons.push('high_risk_without_plan');
@@ -588,6 +590,24 @@ export async function cmdGuard(
   rt.log(`\nReport saved:`);
   rt.log(`  MD:  ${mdPath}`);
   rt.log(`  JSON: ${jsonPath}`);
+
+  // 10. 写入 Guard History Event（R22-A）
+  try {
+    const guardEvent = buildGuardEvent({
+      rootDir,
+      targetFiles: changedFiles,
+      scanResult,
+      planFound: planExists,
+      planPath: args.planPath || null,
+      gatePassed,
+      gateFailReasons,
+      meterResults,
+      cliArgs: process.argv.slice(2),
+    });
+    writeGuardEvent(rootDir, guardEvent);
+  } catch (e: unknown) {
+    rt.log(`⚠️ WARN: Failed to write guard history event: ${e instanceof Error ? e.message : String(e)}`);
+  }
 
   if (!gatePassed) {
     rt.exit(1);
