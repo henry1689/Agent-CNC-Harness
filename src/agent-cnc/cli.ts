@@ -617,7 +617,16 @@ export function cmdReport(
   }
 
   // 读取最近结果
-  const data = JSON.parse(fs.readFileSync(latestJsonPath, 'utf-8'));
+  let data: any;
+  try {
+    const rawJson = fs.readFileSync(latestJsonPath, 'utf-8');
+    data = JSON.parse(rawJson);
+  } catch (e: unknown) {
+    rt.error(`Failed to read or parse report file: ${latestJsonPath}`);
+    rt.error(`  ${e instanceof Error ? e.message : String(e)}`);
+    rt.error('  Run `guard` first to generate a valid report.');
+    rt.exit(1);
+  }
 
   // 重新生成时间戳版本
   const report = buildReport({

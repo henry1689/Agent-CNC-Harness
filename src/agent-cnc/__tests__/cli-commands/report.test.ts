@@ -85,7 +85,7 @@ describe('cmdReport', () => {
     expect(rt.logText()).toContain('Report generated');
   });
 
-  it('场景 R5: latest-result.json 非法 JSON → 抛异常 (JSON.parse)', () => {
+  it('场景 R5: latest-result.json 非法 JSON → 友好错误 + exit(1)', () => {
     const rootDir = setupValidFixture();
     const reportsDir = path.join(rootDir, '.agent-cnc', 'reports');
     fs.mkdirSync(reportsDir, { recursive: true });
@@ -93,7 +93,9 @@ describe('cmdReport', () => {
     const rt = new TestRuntime(rootDir);
     const args = parseArgs(['report']);
 
-    expect(() => cmdReport(args, rt)).toThrow(SyntaxError);
+    expect(() => cmdReport(args, rt)).toThrow('EXIT:1');
+    expect(rt.exitCode).toBe(1);
+    expect(rt.errors.join(' ')).toContain('Failed to read or parse report file');
     expect(rt.logText()).not.toContain('Report generated');
   });
 });
