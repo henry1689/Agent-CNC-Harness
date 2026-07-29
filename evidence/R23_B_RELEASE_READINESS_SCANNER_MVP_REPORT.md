@@ -157,9 +157,21 @@ CLI release-readiness: PASS (harness: READY_WITH_WARNINGS, Wenstar: BLOCKED)
 - `.env.example` protection: matched variants `.env.local`, `.env.production` still flagged as BLOCKER
 - PDF, images, and binary files not scanned for secret patterns
 
+## State Architecture Migration Dependency
+
+The Wenstar dry-run was performed as **PRE-MIGRATION RECONNAISSANCE** only. It is not final release readiness evidence.
+
+Current architecture decision:
+- Legacy 24D will be retired
+- **WenState32** is the locked 32D core state vector
+- **RelationshipState** is a 6D per-subject sidecar
+- Relationship dimensions are **not** merged into WenState32
+- Final R23-C must run after WSTATE migration baseline
+
 ## Final Recommendation
 
 ```
 R23-B Complete: YES ✅
-Ready for R23-C Wenstar dry-run evidence: YES ✅
+Ready for R23-C scanner mechanics: YES ✅
+Ready for final Wenstar R23-C release readiness: NO — post-state-architecture migration only
 ```
