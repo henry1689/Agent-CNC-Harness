@@ -34,6 +34,9 @@ import { fileExists, readTextFile, getNodeVersion, normalizePath } from './utils
 import { buildGuardEvent, writeGuardEvent } from './guard-event.js';
 import { auditGuardHistory } from './audit.js';
 import { readGuardHistory, summarizeGuardHistory } from './guard-history.js';
+import { scanReleaseReadiness } from './release-readiness/scanner.js';
+import { formatMarkdownReport } from './release-readiness/formatMarkdown.js';
+import { formatJsonReport } from './release-readiness/formatJson.js';
 import type {
   ScanResult,
   CommandResult,
@@ -55,6 +58,7 @@ interface CliArgs {
   planPath: string | null;
   baseRef: string | null;
   files: string[] | null;
+  target: string | null;
 }
 
 export function parseArgs(raw: string[]): CliArgs {
@@ -68,6 +72,7 @@ export function parseArgs(raw: string[]): CliArgs {
     planPath: null,
     baseRef: null,
     files: null,
+    target: null,
   };
 
   let i = 1;
@@ -88,6 +93,12 @@ export function parseArgs(raw: string[]): CliArgs {
         break;
       case '--json':
         args.json = true;
+        break;
+      case '--target':
+        if (i + 1 < raw.length) {
+          args.target = raw[i + 1];
+          i++;
+        }
         break;
       case '--plan':
         if (i + 1 < raw.length) {
@@ -822,6 +833,37 @@ async function cmdAudit(
   }
 }
 
+// ---- release-readiness ----
+
+function cmdReleaseReadiness(args: CliArgs): void {
+  const targetPath = args.target || process.cwd();
+
+  if (!fs.existsSync(targetPath)) {
+    console.error(`ERROR: Target path does not exist: ${targetPath}`);
+    process.exit(2);
+  }
+
+  console.log(`[Agent CNC] Release Readiness Scan`);
+  console.log(`Target: ${targetPath}`);
+  console.log('');
+
+  const report = scanReleaseReadiness({
+    targetPath,
+    wenstarPreMigration: true, // default safe for Wenstar pre-40D
+  });
+
+  if (args.json) {
+    console.log(formatJsonReport(report));
+  } else {
+    console.log(formatMarkdownReport(report));
+  }
+
+  // Exit codes
+  if (report.decision === 'BLOCKED') process.exit(1);
+  if (report.decision === 'UNKNOWN') process.exit(2);
+  // READY / READY_WITH_WARNINGS → exit 0
+}
+
 // ---- Main ----
 
 async function main(): Promise<void> {
@@ -847,9 +889,12 @@ async function main(): Promise<void> {
     case 'audit':
       await cmdAudit(args, defaultRuntime);
       break;
+    case 'release-readiness':
+      cmdReleaseReadiness(args);
+      break;
     default:
       console.log(`Unknown command: ${args.command}`);
-      console.log('Available: doctor | scan | validate | guard | report | audit');
+      console.log('Available: doctor | scan | validate | guard | report | audit | release-readiness');
       process.exit(1);
   }
 }
