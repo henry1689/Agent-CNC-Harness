@@ -33,6 +33,7 @@ import { runMeters, getRegisteredMeterIds } from './meters/index.js';
 import { fileExists, readTextFile, getNodeVersion, normalizePath } from './utils.js';
 import { buildGuardEvent, writeGuardEvent } from './guard-event.js';
 import { auditGuardHistory } from './audit.js';
+import { readGuardHistory, summarizeGuardHistory } from './guard-history.js';
 import type {
   ScanResult,
   CommandResult,
@@ -622,10 +623,10 @@ export async function cmdGuard(
 
 // ---- report ----
 
-export function cmdReport(
+export async function cmdReport(
   args: CliArgs,
   rt: CliRuntime = defaultRuntime,
-): void {
+): Promise<void> {
   const rootDir = rt.cwd();
   rt.log('[Agent CNC] Report');
   rt.log('');
@@ -670,10 +671,52 @@ export function cmdReport(
     nextSteps: data.nextSteps || [],
   });
 
-  const { mdPath } = saveReport(rootDir, report);
+  // R22-D: 运行实时审计 + history 摘要
+  let auditResult: Awaited<ReturnType<typeof auditGuardHistory>> | undefined;
+  let historySummary: ReturnType<typeof summarizeGuardHistory> | undefined;
+  try {
+    const changedFiles = rt.getChangedFiles(rootDir);
+    const riskMap = loadRiskMap(rootDir);
+    if (riskMap && changedFiles.length > 0) {
+      const scanResult = routeRisks(changedFiles, riskMap, {
+        agent_cnc_harness: {
+          version: '0.1', project: 'audit', commands: {} as any,
+          trigger_workflows: [], gates: { block_on: [] },
+          autonomy: { default_level: 'A2', max_level: 'A4', allow_auto_patch_for: [], require_human_approval_for: [] },
+        },
+      });
+      const highRiskFiles = scanResult.files.filter((f) => f.risk === 'high').map((f) => f.path);
+
+      let currentBranch: string | undefined;
+      try {
+        const { execSync: es } = await import('node:child_process');
+        currentBranch = es('git branch --show-current', { cwd: rootDir, stdio: 'pipe', encoding: 'utf-8' }).trim();
+      } catch { /* */ }
+
+      auditResult = auditGuardHistory({
+        changedFiles, highRiskFiles,
+        planRequired: scanResult.requirePlan,
+        currentBranch, cwd: rootDir,
+      });
+
+      const history = readGuardHistory({ cwd: rootDir, limit: 50 });
+      historySummary = summarizeGuardHistory(history.events);
+    }
+  } catch {
+    // audit 失败不影响 report 主流程
+  }
+
+  // 将 audit result 传递给 renderMarkdown (via saveReport)
+  const { mdPath } = saveReport(rootDir, report, auditResult, historySummary);
   rt.log(`Report generated:`);
   rt.log(`  ${mdPath}`);
   rt.log(`  .agent-cnc/reports/latest.md`);
+
+  if (auditResult && !auditResult.passed) {
+    rt.log('');
+    rt.log('⚠️ Audit findings detected. See report section 10 for details.');
+    rt.log('   Run `agent-cnc audit` for real-time bypass check.');
+  }
 }
 
 // ---- audit ----
@@ -799,7 +842,7 @@ async function main(): Promise<void> {
       await cmdGuard(args, defaultRuntime);
       break;
     case 'report':
-      cmdReport(args, defaultRuntime);
+      await cmdReport(args, defaultRuntime);
       break;
     case 'audit':
       await cmdAudit(args, defaultRuntime);
